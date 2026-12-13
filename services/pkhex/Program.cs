@@ -1300,7 +1300,11 @@ static partial class Program
                 }
             pk.RefreshChecksum();
             var repaired = (bool?)request["repair"] == true ? RepairNames(pk, new LegalityAnalysis(pk)) : [];
-            if ((bool?)request["fresh"] == true)
+            if ((bool?)request["fresh"] == true && pk is IHomeTrack { HasTracker: true })
+            {
+                note = "kept its original PID and encryption constant because it has a HOME tracker";
+            }
+            else if ((bool?)request["fresh"] == true)
             {
                 var (pid, ec) = (pk.PID, pk.EncryptionConstant);
                 var legal = Accepted(pk, new LegalityAnalysis(pk));
@@ -1308,11 +1312,11 @@ static partial class Program
                 var high = (uint)Random.Shared.Next(0x10000);
                 pk.PID = (high << 16) | (high ^ xor);
                 pk.EncryptionConstant = (uint)Random.Shared.NextInt64(1, 1L << 32);
-                // An event Pokemon's PID is part of the event: a new one makes it illegal.
+                // Some encounters tie their PID or encryption constant to other fields.
                 if (legal && !Accepted(pk, new LegalityAnalysis(pk)))
                 {
                     (pk.PID, pk.EncryptionConstant) = (pid, ec);
-                    note = "kept its own PID: this event Pokemon is legal only with it";
+                    note = "kept its original PID and encryption constant to preserve encounter legality";
                 }
             }
             pk.ResetPartyStats();
@@ -1932,24 +1936,25 @@ static partial class Program
             return known && window.Start.Year > 1 ? window.Start : null;
         }
 
-        // The game's Mystery Gift Pokemon, newest first, each made as the request's trainer would receive it: its OT and
-        // language when the card fixes them, what it holds, knows and is caught in, whether the copy is legal, and its HOME
-        // tracker under the app's setting (MendGift).
+        // The game's Mystery Gift Pokemon, each made as the request's trainer would receive it: its OT, trainer ID and
+        // language when the card fixes them, what it holds, knows and is caught in, whether the copy is legal, and its
+        // HOME tracker under the app's setting (MendGift). Newest first; card ID then key order the rest.
         JsonObject GiftEventList(Game game, JsonObject request)
         {
             var (versions, trainer) = Trainer(game, request);
             var items = strings.GetItemStrings(game.Context, versions[0]);
-            var list = new List<(DateOnly? Date, JsonObject Entry)>();
+            var list = new List<(DateOnly? Date, int CardID, string Key, JsonObject Entry)>();
             foreach (var (key, gift) in GiftEvents(game))
             {
                 var (pk, la) = MakeGift(gift, versions, trainer);
                 (pk, la, var refused) = InTrainerLanguage(gift, pk, la, trainer);
+                var yourOT = YourOT(pk, trainer);
                 var moves = new JsonArray();
                 foreach (var move in pk.Moves)
                     if (move != 0)
                         moves.Add((JsonNode?)strings.movelist[move]);
                 var date = GiftDate(gift);
-                list.Add((date, new JsonObject
+                list.Add((date, gift.CardID, key, new JsonObject
                 {
                     ["key"] = key, ["card_id"] = gift.CardID, ["title"] = gift.CardTitle.Trim(),
                     ["date"] = date?.ToString("yyyy-MM-dd") ?? "",
@@ -1964,7 +1969,8 @@ static partial class Program
                         Shiny.FixedValue => pk.IsShiny ? "always" : "never", _ => "always",
                     },
                     ["tera"] = gift is ITeraTypeReadOnly tera ? strings.types[(int)tera.TeraType] : "",
-                    ["ot"] = YourOT(pk, trainer) ? "" : pk.OriginalTrainerName,
+                    ["ot"] = yourOT ? "" : pk.OriginalTrainerName,
+                    ["trainer_id"] = yourOT ? null : pk.DisplayTID,
                     ["language"] = pk.Language == trainer.Language ? 0 : pk.Language,
                     ["ball"] = strings.balllist[pk.Ball],
                     ["held_item"] = pk.HeldItem == 0 ? "" : items[pk.HeldItem],
@@ -1976,7 +1982,8 @@ static partial class Program
             }
             return new JsonObject
             {
-                ["events"] = new JsonArray(list.OrderByDescending(e => e.Date ?? DateOnly.MinValue)
+                ["events"] = new JsonArray(list.OrderByDescending(e => e.Date).ThenBy(e => e.CardID)
+                    .ThenBy(e => e.Key, StringComparer.Ordinal)
                     .Select(e => (JsonNode?)e.Entry).ToArray()),
             };
         }

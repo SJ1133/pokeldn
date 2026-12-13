@@ -901,7 +901,7 @@ def _save_to_board(parser, args, config, plan):
         print("--save-to-board needs the ESP32 board: POKELDN_RADIO=esp32:auto", file=sys.stderr)
         return 1
     try:
-        if esp32.firmware_version(radio.hello()) < esp32.BEACON_HOST_FIRMWARE:
+        if esp32.firmware_version(esp32_wlan.board_info(radio)) < esp32.BEACON_HOST_FIRMWARE:
             print("the board's firmware hosts no FireRed or LeafGreen gift; install radio firmware "
                   f"{'.'.join(map(str, esp32.BEACON_HOST_FIRMWARE))} or later from the Board page",
                   file=sys.stderr)
@@ -988,6 +988,12 @@ def main(argv=None):
     parser = build_parser(
         file_config, shared_path=shared_path, local_path=local_path)
     args = parser.parse_args(argv)
+    runs_session = (
+        args.rom_transfer or args.save_backup or args.save_restore or args.save_restore_emerald
+        or not (args.export_gift or args.save_to_board)
+    )
+    if args.verbose and runs_session and not args.over_ip and not args.print_effective_config:
+        parser.error("--verbose is unavailable in live mode; use --capture")
     if args.print_effective_config:
         host_cli.build_host_config(parser, args)
         print(host_cli.format_effective_config(args), end="")
